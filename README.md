@@ -27,7 +27,7 @@ The animation starts automatically. Keep the server running, save edits, and ref
 | --- | --- |
 | `fluids.html` | Page structure and experiment module entry point |
 | `fluids.js` | Exported particle and solver classes, spatial indexing, physics, and solver metrics |
-| `experiments.js` | Parameters, centered initialization, initial vortex, renderer selection, stirring, animation, and profiling reports |
+| `experiments.js` | Parameters, bottom-aligned initialization, vortex & sloshing excitation, renderer selection, stirring, animation, and profiling reports |
 | `field-renderer.js` | Reusable sampled density and velocity fields, opacity, and smooth image rendering |
 | `experimental-fluid.js` | Compatibility entry point importing `experiments.js` |
 | `libs/custom.css` | Full-viewport canvas layout with scrolling disabled |
@@ -66,12 +66,18 @@ Velocity coloring maps speed to an HSL hue,
 $$
 v_i=\sqrt{u_{x,i}^2+u_{y,i}^2},
 \qquad
-H_i=H_0\left(1-\min\left(\frac{v_i}{v_{\mathrm{scale}}},1\right)\right).
+f_{\text{raw}}=\min\left(\frac{v_i}{v_{\mathrm{scale}}},1\right).
 $$
 
-Here `slowHue` supplies $H_0=210$ and `speedScale` supplies $v_{\mathrm{scale}}=20$. Stationary particles appear blue. Higher speeds progress through cyan, green, and yellow to red. Speeds at or above 20 share the red endpoint.
+Here `slowHue` supplies $H_0=210$ and `speedScale` supplies $v_{\mathrm{scale}}=3$. Particle mode applies a high-steepness curve to $f_{\text{raw}}$ to create sharp color transitions between resting and moving fluid:
 
-Density coloring uses the evolved particle density `p.d`. Its normalized color value is $\min(\max(\rho_i/(\rho_0 S),0),1)$, where $S$ is `densityScale`. With the current value of 1, reference density reaches red. Increasing `densityScale` keeps reference-density regions toward the blue end of the palette. Saturation and lightness are set by the corresponding rendering parameters, currently 90% and 60%.
+$$
+f = \min\left((0.5 f_{\text{raw}})^8 \cdot 2.25, 1\right), \qquad H_i = H_0(1 - f).
+$$
+
+Stationary particles appear blue ($210^\circ$). As speed increases, particles transition sharply through cyan and green toward yellow and red.
+
+Density coloring uses the evolved particle density `p.d`. Its raw normalized color value is $\min(\max(\rho_i/(\rho_0 S),0),1)$, where $S$ is `densityScale`. With the current value of $1.25$, reference density occupies the green-cyan range. Increasing `densityScale` keeps reference-density regions toward the blue end of the palette. Saturation and lightness are set by the corresponding rendering parameters, currently 90% and 60%.
 
 ### Field rendering
 
@@ -105,14 +111,15 @@ The renderer reuses typed arrays and image storage, caches a 256-color palette, 
 
 ### Field quality and cost
 
-Adjust `rendering.fieldSpacing` in `experiments.js` and reload. Smaller values produce finer samples and smoother spatial detail. The current value is 5.
+Adjust `rendering.fieldSpacing` in `experiments.js` and reload. Smaller values produce finer samples and smoother spatial detail. The current value is 2.
 
-| `fieldSpacing` | Image samples for a 1400 by 680 domain | Relative sample count |
+| `fieldSpacing` | Image samples for a 1012 by 588 domain | Relative sample count |
 | --- | --- | --- |
-| 6 | 234 by 114 = 26,676 | About 0.70 times the current count |
-| 5 | 280 by 136 = 38,080 | Current setting |
-| 4 | 350 by 170 = 59,500 | About 1.56 times |
-| 3 | 467 by 227 = 106,009 | About 2.78 times |
+| 5 | 203 by 118 = 23,954 | About 0.16 times the current count |
+| 4 | 253 by 147 = 37,191 | About 0.25 times |
+| 3 | 338 by 196 = 66,248 | About 0.45 times |
+| 2 | 506 by 294 = 148,764 | Current setting |
+| 1 | 1012 by 588 = 595,056 | About 4.00 times |
 
 Halving the spacing produces approximately four times as many samples and increases particle-to-sample accumulation work. Increasing `N` changes the physical particle sampling and physics cost. Reducing `fieldSpacing` improves image sampling at the existing particle count.
 
@@ -257,12 +264,13 @@ Negative divergence increases density and positive divergence decreases it. The 
 
 Each animation callback advances one step with $\Delta t=0.1$ and draws the result.
 
-1. Compute pressure acceleration, velocity damping, and divergence for every particle from the same current state.
-2. Update each particle's velocity and density using the stored derivatives.
-3. Advance position using the updated velocity.
-4. Reflect particles at the canvas boundaries.
-5. Rebuild spatial membership and update profiling counters.
-6. Clear the canvas and draw the selected particle or field renderer.
+1. Update time-varying horizontal gravity via `updateGravity(simulationTime)` for sloshing excitation.
+2. Compute pressure acceleration, velocity damping, and divergence for every particle from the same current state.
+3. Update each particle's velocity and density using the stored derivatives.
+4. Advance position using the updated velocity.
+5. Reflect particles at the canvas boundaries.
+6. Rebuild spatial membership and update profiling counters.
+7. Clear the canvas and draw the selected particle or field renderer.
 
 Velocity is advanced using the combined pressure, damping, and gravity acceleration,
 
@@ -296,32 +304,33 @@ All adjustable settings are in the exported `experiment` object at the top of `e
 
 | Setting | Current value | Effect |
 | --- | --- | --- |
-| `N` | 9,000 | Exact number of particles to create |
-| `columns` | 125 | Maximum particles across each row |
+| `N` | 6,000 | Exact number of particles to create (leaves a free surface) |
+| `columns` | 125 | Maximum particles across each row (fills domain width at $\Delta = 8$) |
 | `spacing` | 8 | Initial center-to-center distance and reference-density lattice spacing |
 | `h` | 20 | Kernel support radius and spatial cell width |
 | `mass` | 0.2 | Mass assigned to each particle |
-| `gravity` | `[0, 1]` | Horizontal and vertical acceleration |
+| `gravity` | `[0, 0.05]` | Horizontal and vertical acceleration |
 | `speedOfSound` | 20 | Pressure stiffness through its squared value |
-| `viscosity` | 0.1 | Neighbor velocity-damping strength |
+| `viscosity` | 0.05 | Neighbor velocity-damping strength |
 | `timeStep` | 0.1 | Simulation time advanced per animation frame |
 | `densityFloorFraction` | 0.01 | Minimum density as a fraction of reference density |
 | `boundaryMargin` | 10 | Distance between the reflecting walls and canvas edges |
-| `canvas` | `{ width: 1400, height: 680 }` | Simulation coordinate dimensions |
-| `vortex` | `{ sigma: 120, angularSpeed: 0 }` | Spread and strength of the initial rotation |
+| `canvas` | `{ width: 1012, height: 588 }` | Simulation coordinate dimensions |
+| `vortex` | `{ sigma: 100, angularSpeed: 0.0 }` | Spread and strength of the initial rotation |
+| `sloshing` | `{ amplitude: 0.1, frequency: 0.1, duration: 600000 }` | Sinusoidal lateral gravity oscillation |
 | `stirring` | `{ radius: 80, strength: 0.3 }` | Drag interaction size and strength |
 | `rendering.mode` | `"field"` | Initial renderer, switchable on the page |
-| `rendering.fieldSpacing` | 5 | Approximate distance between field samples |
+| `rendering.fieldSpacing` | 2 | Approximate distance between field samples |
 | `rendering.opacityDensity` | 0.35 | Reference-density fraction producing full field opacity |
-| `rendering.densityScale` | 1 | Reference-density multiplier reaching the red endpoint |
+| `rendering.densityScale` | 1.25 | Reference-density multiplier reaching the red endpoint |
 | `rendering.radius` | 10 | Particle-mode circle radius |
-| `rendering.speedScale` | 20 | Speed reaching the red endpoint |
+| `rendering.speedScale` | 3 | Speed reaching the red endpoint |
 | `rendering.slowHue` | 210 | Blue hue at zero speed or density |
 | `rendering.saturation` | 90 | HSL saturation percentage |
 | `rendering.lightness` | 60 | HSL lightness percentage |
 | `profiling` | `{ enabled: false, reportIntervalMs: 1000 }` | Console report visibility and interval |
 
-### Centered particle initialization
+### Bottom-aligned particle initialization
 
 A single particle-creation loop generates exactly `N` particles. Rows are derived from the requested count and column count,
 
@@ -329,11 +338,29 @@ $$
 \text{rows}=\left\lceil\frac{N}{\text{columns}}\right\rceil.
 $$
 
-For counts smaller than `columns`, initialization uses only the required columns. The vertical extent is centered in the canvas, and each row is centered horizontally, including a partially filled final row. With the current configuration, 125 columns and 72 rows occupy centers from $x=204$ to $1196$ and $y=56$ to $624$.
+For counts smaller than `columns`, initialization uses only the required columns. Unlike full-box initialization, the fluid is aligned against the bottom boundary floor:
+
+$$
+\text{startY} = \text{canvas.height} - \text{boundaryMargin} - \text{blockHeight}.
+$$
+
+Each row remains horizontally centered between the lateral boundary margins. With the current configuration (125 columns and 48 rows at spacing 8), particles occupy centers from $x = 10$ to $1002$ and $y = 202$ to $578$. This places the fluid along the bottom boundary floor ($y = 578$) and leaves an open headspace of 192 pixels below the ceiling margin ($y = 10$), creating a natural free surface for wave propagation and sloshing experiments.
 
 Initialization rejects layouts that exceed the available area inside the boundary margins. Reducing `spacing` produces a tighter block and changes the reference density. Increasing it spreads the same particles across a larger area. `N = 0` creates an empty state.
 
 `fluids.js` receives its numeric parameters through `new Simulator(canvas, experiment)`. `initializeExperiment()` prepares the particles and reference density, then passes them to `sim.initSim(particles, restDensity)`.
+
+### Sloshing and time-varying gravity
+
+`updateGravity(time)` drives horizontal sloshing waves by modulating the horizontal gravity component sinusoidally:
+
+$$
+g_x(t) = g_{x,0} + A \sin(2\pi f t), \qquad 0 \le t < t_{\text{duration}},
+$$
+
+where $A$ is `sloshing.amplitude`, $f$ is `sloshing.frequency`, and $t_{\text{duration}}$ is `sloshing.duration` in simulation time units. After $t_{\text{duration}}$, horizontal gravity returns to its steady baseline $g_{x,0}$. Vertical gravity $g_y$ remains constant throughout.
+
+This lateral periodic body force excites standing surface waves, resonant basin modes, and back-and-forth bulk fluid sloshing against the side boundary walls.
 
 ### Gaussian-envelope initial rotation
 
