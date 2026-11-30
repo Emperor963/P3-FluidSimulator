@@ -11,7 +11,7 @@ Hey, good thing I made a demo fluid simulator for my graphics class (CS 559 @ UW
 
 Using particles interacting with their immediate neighbors, can we recreate fluid dynamics? This is what I found ⬇️
 
-(Feel free to read it yourself, or make your AI read through all the jargon. The interesting Physics appears in [Local lattice and spatial lookup](#local-lattice-and-spatial-lookup), so if you're a physicist like I am, that'd be the place to go to!
+(Feel free to read it yourself, or make your AI read through all the jargon. The interesting Physics appears in [Local lattice and spatial lookup](#local-lattice-and-spatial-lookup), so if you're a physicist like I am, that'd be the place to go to!)
 
 ## Run locally
 
