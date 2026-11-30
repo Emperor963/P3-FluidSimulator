@@ -407,23 +407,6 @@ Candidate pairs are currently evaluated in both directions. Increasing particle 
 
 A browser Performance recording can further distinguish arithmetic, generator traversal, allocation, garbage collection, and rendering costs.
 
-## Rolling back the field-rendering trial
-
-For an immediate visual comparison, use the **Particles / Field** switch. Set `rendering.mode` to `"particles"` and reload to start in particle mode.
-
-The pre-field source snapshot is in `rollback-field-20261124-100459`. To restore the active files from that snapshot, run these commands from the project directory, then refresh the page.
-
-```powershell
-Copy-Item -LiteralPath .\rollback-field-20261124-100459\experiments.js -Destination .\experiments.js -Force
-Copy-Item -LiteralPath .\rollback-field-20261124-100459\fluids.html -Destination .\fluids.html -Force
-```
-
-These commands overwrite the current experiment settings and HTML with their snapshot versions, including settings changed since the snapshot. The added `field-renderer.js` can remain as an unused file after restoration.
-
-The snapshot also contains `manifest.json` and `Restore.ps1` for restoring all saved project files and removing the added renderer. The local Windows execution policy blocked the unsigned script during verification. The direct copy commands above restore the active entry point and page through ordinary file operations.
-
-A later snapshot in `rollback-render-switch-20261124-100947` contains the field-rendering version immediately before adding the on-page renderer switch.
-
 ## Physical interpretation and limitations
 
 The design is inspired by particle discretizations of fluid equations. Its density evolution follows the material continuity equation,
