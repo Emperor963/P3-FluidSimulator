@@ -11,6 +11,8 @@ Hey, good thing I made a demo fluid simulator for my graphics class (CS 559 @ UW
 
 Using particles interacting with their immediate neighbors, can we recreate fluid dynamics? This is what I found ⬇️
 
+(Feel free to read it yourself, or make your AI read through all the jargon. The interesting Physics is 
+
 ## Run locally
 
 Just run fluids.html on your localhost, it should be a pretty lightweight simulator with little to no dependencies whatsoever.
