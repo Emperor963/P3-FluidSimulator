@@ -5,21 +5,17 @@
 https://github.com/user-attachments/assets/5d7c7ec4-d15e-4154-9888-68b46290bd40
 
 
-A browser-based 2D fluid simulation experiment, originally created as an extra project for CS 559 at the University of Wisconsin–Madison. JavaScript advances moving particles and renders them through the Canvas 2D API.
+Fluids are cool! I don't have a budget for a GPU, how do I make a low-cost fluid simulator? 
 
-The project explores how local particle interactions can produce macroscopic fluid motion at low computational cost. Each particle queries a small local lattice, estimates pressure and velocity changes from nearby particles, and updates its own state. A shared spatial map makes those local queries practical.
+Hey, good thing I made a demo fluid simulator for my graphics class (CS 559 @ UW Madison)! Let's upgrade that to be fully functional :D
+
+Using particles interacting with their immediate neighbors, can we recreate fluid dynamics? This is what I found ⬇️
 
 ## Run locally
 
-Serve the repository with a local HTTP server and open `fluids.html`. For example, with Python available on your PATH, run the following from the project directory.
+Just run fluids.html on your localhost, it should be a pretty lightweight simulator with little to no dependencies whatsoever.
 
-```powershell
-python -m http.server 8000 --bind 127.0.0.1
-```
-
-Open [the simulator](http://127.0.0.1:8000/fluids.html). On installations with the Python launcher, `py` can replace `python`.
-
-The animation starts automatically. Keep the server running, save edits, and refresh the page to load them. Use **Ctrl+F5** if the browser retains an earlier script. Stop the server with **Ctrl+C** in its terminal.
+There's a huge slab of area where you can make changes to params in experiments.js. Feel free to tweak it however you like to experiment! This includes functionalities like Gaussian vortices, external gravitation, sloshing action, etc. Pretty self explanatory when you look at it.
 
 ## Project layout
 
@@ -29,7 +25,6 @@ The animation starts automatically. Keep the server running, save edits, and ref
 | `fluids.js` | Exported particle and solver classes, spatial indexing, physics, and solver metrics |
 | `experiments.js` | Parameters, bottom-aligned initialization, vortex & sloshing excitation, renderer selection, stirring, animation, and profiling reports |
 | `field-renderer.js` | Reusable sampled density and velocity fields, opacity, and smooth image rendering |
-| `experimental-fluid.js` | Compatibility entry point importing `experiments.js` |
 | `libs/custom.css` | Full-viewport canvas layout with scrolling disabled |
 | `libs/runCanvas.js` | Reusable animation-control helper from the course library, currently unused by this simulator |
 
@@ -41,7 +36,7 @@ Each `Particle` stores the following quantities.
 | --- | --- | --- |
 | `x`, `y` | $\mathbf{x}_i$ | Particle center in canvas coordinates |
 | `ux`, `uy` | $\mathbf{u}_i$ | Velocity components |
-| `d` | $\rho_i$ | Evolving density estimate |
+| `d` | $\rho_i$ | Microscopic density |
 | `mass` | $m_i$ | Particle mass |
 
 Canvas coordinates increase to the right and downward, so positive `gy` accelerates particles toward the bottom of the screen. Lengths use pixels and time uses simulation units. Parameters currently form an experimental numerical model without a calibration to SI material properties.
