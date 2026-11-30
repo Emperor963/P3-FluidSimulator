@@ -3,21 +3,22 @@ import { FieldRenderer } from "./field-renderer.js";
 
 // Edit experiment settings here. Reload the page after editing this object.
 export const experiment = {
-    N: 9000,
+    N: 6000,
     columns: 125,
-    spacing: 8,
-    h: 20,
-    mass: 0.2,
-    gravity: [0, 1],
-    speedOfSound: 20,
-    viscosity: 0.1,
+    spacing: 8, //dont exceed 10
+    h: 20, //don't exceed 30
+    mass: 0.2, 
+    gravity: [0, 0.05], //don't exceed 0.05
+    speedOfSound: 20, //don't exceed 30
+    viscosity: 0.05, //don't exceed 0.5
     timeStep: 0.1,
-    densityFloorFraction: 0.01,
+    densityFloorFraction: 0.01, //don't exceed 0.1
     boundaryMargin: 10,
-    canvas: { width: 1400, height: 680 },
-    vortex: { sigma: 120, angularSpeed: 0.0 },
+    canvas: { width: 1012, height: 588 },
+    vortex: { sigma: 100, angularSpeed: 0.0 }, //sigma don't exceed 130, angular speed lies in [-3.3/sigma, 3.3/sigma]
+    sloshing: { amplitude: 0.1, frequency: 0.1, duration: 600000}, //amplitude max (0.035 full box, 0.1 shallow), frequency don't exceed 0.5 
     stirring: { radius: 80, strength: 0.3 },
-    rendering: { mode: "field", fieldSpacing: 2, opacityDensity: 0.35, densityScale: 1, radius: 10, speedScale: 20, slowHue: 210, saturation: 90, lightness: 60 },
+    rendering: { mode: "field", fieldSpacing: 2, opacityDensity: 0.35, densityScale: 1.25, radius: 10, speedScale: 3, slowHue: 210, saturation: 90, lightness: 60 },
     profiling: { enabled: false, reportIntervalMs: 1000 }
 };
 
@@ -45,6 +46,8 @@ function initializeExperiment(){
         !experiment.gravity.every(Number.isFinite) ||
         !Number.isFinite(experiment.viscosity) || experiment.viscosity < 0 ||
         !Number.isFinite(vortex.angularSpeed) ||
+        !Number.isFinite(experiment.sloshing.amplitude) ||
+        !Number.isFinite(experiment.sloshing.frequency) || experiment.sloshing.frequency < 0 ||
         !Number.isFinite(boundaryMargin) || boundaryMargin < 0){
         throw new RangeError("Experiment parameters must be finite and within their valid ranges.");
     }
@@ -68,7 +71,8 @@ function initializeExperiment(){
     }
 
     const particles = [];
-    const startY = (canvas.height - blockHeight)/2;
+    //const startY = (canvas.height - blockHeight)/2;
+    const startY = canvas.height - boundaryMargin - blockHeight;
     for(let index = 0; index < N; index++){
         const row = Math.floor(index / actualColumns);
         const column = index % actualColumns;
@@ -87,6 +91,15 @@ function initializeExperiment(){
 }
 
 initializeExperiment();
+
+function updateGravity(time) {
+
+    const oscillations = time < experiment.sloshing.duration 
+                        ? experiment.sloshing.amplitude * Math.sin(2 * Math.PI * experiment.sloshing.frequency * time)
+                        : 0 
+    sim.g[0] = experiment.gravity[0] + oscillations;
+    sim.g[1] = experiment.gravity[1];
+}
 
 let previousPointer = null;
 
@@ -159,9 +172,11 @@ function draw(){
     }
     //sim.lattice.forEach(p => console.log(p.ux+","+p.uy));
     sim.particles.forEach(p => {
-        const fraction = densityColoring.checked
+        const rawfraction = densityColoring.checked
             ? Math.min(Math.max(p.d / sim.restDensity / experiment.rendering.densityScale, 0), 1)
             : Math.min(Math.hypot(p.ux, p.uy) / experiment.rendering.speedScale, 1);
+        const steepness = 8.0;
+        const fraction = Math.min(Math.pow(rawfraction * 0.5, steepness) * 1.5 * 1.5);
         const hue = experiment.rendering.slowHue * (1 - fraction);
         context.fillStyle = `hsl(${hue}, ${experiment.rendering.saturation}%, ${experiment.rendering.lightness}%)`;
         context.beginPath();
@@ -186,9 +201,13 @@ function recordMeasurement(name, value){
     profile.counts[name] = (profile.counts[name] || 0) + 1;
 }
 
+let simulationTime = 0;
+
 function loop(timestamp){
     const start = performance.now();
+    updateGravity(simulationTime);
     sim.simulation(experiment.timeStep);
+    simulationTime += experiment.timeStep;
     const afterSimulation = performance.now();
     draw();
     const afterDraw = performance.now();
