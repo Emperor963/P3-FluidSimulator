@@ -1,30 +1,25 @@
 import { Particle, Simulator } from "./fluids.js";
 import { FieldRenderer } from "./field-renderer.js";
-
-// Edit experiment settings here. Reload the page after editing this object.
-export const experiment = {
-    N: 9000,
-    columns: 125,
-    spacing: 8, //dont exceed 10
-    h: 20, //don't exceed 30
-    mass: 0.2, 
-    gravity: [0, 0.0], //don't exceed 0.05
-    speedOfSound: 20, //don't exceed 30
-    viscosity: 0.05, //don't exceed 0.5
-    timeStep: 0.1,
-    densityFloorFraction: 0.01, //don't exceed 0.1
-    boundaryMargin: 10,
-    canvas: { width: 1012, height: 588 },
-    vortex: { sigma: 100, angularSpeed: 0.003 }, //sigma don't exceed 130, angular speed lies in [-3.3/sigma, 3.3/sigma]
-    sloshing: { amplitude: 0.0, frequency: 0.1, duration: 600000}, //amplitude max (0.035 full box, 0.1 shallow), frequency don't exceed 0.5 
-    stirring: { radius: 80, strength: 0.3 },
-    rendering: { mode: "field", fieldSpacing: 2, opacityDensity: 0.35, densityScale: 1.25, radius: 10, speedScale: 3, slowHue: 210, saturation: 90, lightness: 60 },
-};
+import { experiment } from "./experiment-settings.js";
+export { experiment };
 
 const canvas = document.getElementById("canvas");
 canvas.width = experiment.canvas.width;
 canvas.height = experiment.canvas.height;
 const context = canvas.getContext("2d");
+const metricsLog = ["simulation_time,ensemble_kinetic_energy,mean_kinetic_energy,max_speed"];
+const metricsLogButton = document.createElement("button");
+metricsLogButton.textContent = "Download metrics log";
+metricsLogButton.addEventListener("click", () => {
+    const file = new Blob([metricsLog.join("\n") + "\n"], { type: "text/plain" });
+    const url = URL.createObjectURL(file);
+    const download = document.createElement("a");
+    download.href = url;
+    download.download = "log.txt";
+    download.click();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+});
+document.querySelector("header").append(metricsLogButton);
 const densityColoring = document.getElementById("density-coloring");
 const fieldRendering = document.getElementById("field-rendering");
 fieldRendering.checked = experiment.rendering.mode === "field";
@@ -175,8 +170,8 @@ function draw(){
             ? Math.min(Math.max(p.d / sim.restDensity / experiment.rendering.densityScale, 0), 1)
             : Math.min(Math.hypot(p.ux, p.uy) / experiment.rendering.speedScale, 1);
         const steepness = 8.0;
-        const fraction = Math.min(Math.pow(rawfraction * 0.5, steepness) * 1.5 * 1.5);
-        const hue = experiment.rendering.slowHue * (1 - fraction);
+        const fraction = Math.min((Math.pow(rawfraction * 0.5, steepness) * 1.0 * 1.0),1);
+        const hue = experiment.rendering.slowHue * (1 - rawfraction);
         context.fillStyle = `hsl(${hue}, ${experiment.rendering.saturation}%, ${experiment.rendering.lightness}%)`;
         context.beginPath();
         context.arc(p.x, p.y, experiment.rendering.radius, 0, Math.PI * 2);
@@ -185,12 +180,36 @@ function draw(){
 
 }
 let simulationTime = 0;
+let nextMetricsLogTime = 1;
+
+function recordKineticEnergyMetrics(){
+    let ensembleKineticEnergy = 0;
+    let maxSpeed = 0;
+    for(const particle of sim.particles){
+        const speedSquared = particle.ux*particle.ux + particle.uy*particle.uy;
+        ensembleKineticEnergy += 0.5*particle.mass*speedSquared;
+        maxSpeed = Math.max(maxSpeed, Math.sqrt(speedSquared));
+    }
+    const meanKineticEnergy = sim.particles.length === 0
+        ? 0
+        : ensembleKineticEnergy / sim.particles.length;
+    metricsLog.push([
+        simulationTime,
+        ensembleKineticEnergy,
+        meanKineticEnergy,
+        maxSpeed
+    ].join(","));
+}
 
 function loop(){
     updateGravity(simulationTime);
     sim.simulation(experiment.timeStep);
     simulationTime += experiment.timeStep;
     draw();
+    if(simulationTime >= nextMetricsLogTime){
+        recordKineticEnergyMetrics();
+        nextMetricsLogTime += 1;
+    }
     window.requestAnimationFrame(loop);
 }
 

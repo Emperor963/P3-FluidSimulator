@@ -191,7 +191,7 @@ export class Simulator {
             if(distanceSquared >= hSquared) continue;
 
             //const weight = (24/Math.PI)*((1/hSquared)**2) * (1 - distanceSquared / hSquared) ** 2;
-            const weight = (24/(Math.PI * Math.pow(hSquared,4))) * (hSquared-distanceSquared) * (5*distanceSquared-hSquared) //nabla^2 W
+            const weight = (24/(Math.PI * Math.pow(hSquared,4))) * (hSquared-distanceSquared) * (5*distanceSquared-hSquared); //nabla^2 W
             const damping = this.viscosity * weight;
             ax += damping * (neighbor.ux - particle.ux);
             ay += damping * (neighbor.uy - particle.uy);
