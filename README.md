@@ -43,6 +43,249 @@ Each `Particle` stores the following quantities.
 
 Canvas coordinates increase to the right and downward, so positive `gy` accelerates particles toward the bottom of the screen. Lengths use pixels and time uses simulation units. Parameters currently form an experimental numerical model without a calibration to SI material properties.
 
+## Local lattice and spatial lookup
+
+Each particle sees a fixed **3 × 3 stencil of spatial cells**, including its central cell. The stencil is centered on the cell containing that particle and follows it as it moves across cell boundaries. Particle positions remain continuous.
+
+The shared `lattice` map associates each occupied coordinate range with an array of particles. For cell width $s$, a center is assigned to
+
+$$
+c_x = \left\lfloor\frac{x}{s}\right\rfloor,
+\qquad
+c_y = \left\lfloor\frac{y}{s}\right\rfloor.
+$$
+
+`latticeKey()` joins those integer indices into a string. `localNeighbors()` queries the nine surrounding keys and yields every candidate except the particle itself. Several particles can occupy one cell.
+
+The current cell width equals the kernel support radius, $s=h=20$. Therefore every particle within distance $h$ is contained in the nine queried cells. The derivative loop rejects candidates with squared distance at least $h^2$.
+
+`updateMap()` clears the existing cell arrays and repopulates them from `particles` after every simulation step. It reuses map entries and their arrays. Empty entries remain allocated after particles leave them.
+
+A fixed nine-cell stencil bounds the number of map lookups per particle. The number of particle interactions still grows with local occupancy. Dense clustering can make a step much more expensive.
+
+## Kernel and reference density
+
+The Poly6 Kernel we're using here is
+
+$$
+W(r,h)=\frac{4}{\pi h^8}(h^2-r^2)^3
+$$
+
+This expression applies for $0 \le r < h$. For $r \ge h$, the kernel is zero. I initially tried implementing Gaussian and Double Cosine as well (you might see redundant code for this in the codebase) but those were boring enough that I didn't continue on that venture anymore.
+
+The radial derivative of the kernel inside the smoothening radius is:
+
+$$
+W'(r,h)=-\frac{24}{\pi h^8}r(h^2-r^2)^2.
+$$
+
+For displacement $\mathbf{r}_{ij}=\mathbf{x}_i-\mathbf{x}_j$, the gradient with respect to particle $i$ is
+
+$$
+\nabla_i W_{ij}
+=-\frac{24}{\pi h^8}(h^2-r_{ij}^2)^2\mathbf{r}_{ij}.
+$$
+
+And when computing the Laplacian of the Kernel, we use the form:
+
+$$
+\nabla^2 W(r_{ij},h)
+=\frac{24}{\pi h^8}
+(h^2-r_{ij}^2)(5r_{ij}^2-h^2).
+$$
+
+`calculateLocalDerivatives()` uses this final expression directly. The factor of distance cancels analytically, allowing the loop to use squared distances throughout and avoid square roots.
+
+`initializeExperiment()` estimates a reference density $\rho_0$ by summing mass-weighted kernel values over a regular lattice with configured spacing $\Delta$, currently 8,
+
+$$
+\rho_0=m\sum_{a,b\in\mathbb{Z}}
+W\!\left(\Delta\sqrt{a^2+b^2},h\right).
+$$
+
+This is just to set the initial stage and should be taken as somewhat of a "constant of the system" situation (currently equals about 8). After the first simulation step it starts using the velocity divergence (continuity equation) to update the local, microscopic density.
+
+
+## Pressure acceleration
+
+Pressure is calculated from excess density,
+
+$$
+p_i=c^2\max(0,\rho_i-\rho_0),
+$$
+
+with the current speed-of-sound parameter $c=20$. Compression above reference density produces positive pressure. Below reference density the pressure has to be zero to avoid weird singularities. 
+
+The pressure contribution to acceleration is
+
+$$
+\mathbf{a}_{i,p}
+=-\sum_j m_j
+\left(\frac{p_i}{\rho_i^2}+\frac{p_j}{\rho_j^2}\right)
+\nabla_i W_{ij}.
+$$
+
+For positive pressure, the negative kernel derivative gives a separating response between particles. The negative pressure force also takes the role of particle collision solver, so pressure alone can "push" two particles apart sufficiently without having to track which one's colliding with which.
+
+Exactly coincident particles receive velocity damping but skip pressure and divergence contributions. The Poly6 pressure gradient also approaches zero as separation approaches zero, limiting its ability to separate near-overlapping particles.
+
+## Experimental viscosity
+
+The model adds local damping based on differences in velocity from every neighbor within support,
+
+$$
+\mathbf{a}_{i,v}
+=\eta\sum_{j:r_{ij}<h}
+\frac{m_j}{\rho_j}
+(\mathbf{u}_j-\mathbf{u}_i)
+\nabla^2 W(r_{ij},h),
+$$
+
+The coefficient `experiment.viscosity` is currently $\eta=0.05$. Setting it to zero disables this contribution. Equal velocities contribute zero damping. 
+
+Even though it might seem sketchy, this is mathematically a pretty good model of viscosity I think. Using the same formulation of gradients and divergences as above, we can derive the Laplacian of the velocity field in terms of the Laplacian of the Poly6 Kernel. Interesting to note, however, is that the new weight kernel changes sign inside of the smoothening radius, implying particles that are further away stop opposing motion. How well this performs is yet to be determined.
+
+## Density evolution
+
+The divergence estimate uses relative velocities,
+
+$$
+D_i=\sum_j\frac{m_j}{\rho_j}
+(\mathbf{u}_j-\mathbf{u}_i)\cdot\nabla_iW_{ij}.
+$$
+
+Uniform translation gives zero contribution. Basically updating using continuity equation for weakly compressible fluids,
+
+$$
+\rho_i^{n+1}
+=\max\left(0.01\rho_0,
+\rho_i^n\left[1-\Delta t\,D_i\right]\right).
+$$
+
+Negative divergence increases density and positive divergence decreases it. The 1% reference-density floor prevents zero or negative denominators. Frequent activation indicates that the unconstrained update is leaving its useful operating range. A non-finite next density raises an error.
+
+## Simulation step
+
+Each animation callback advances one step with $\Delta t=0.1$ and draws the result.
+
+1. Update time-varying horizontal gravity via `updateGravity(simulationTime)` for sloshing excitation.
+2. Compute pressure acceleration, velocity damping, and divergence for every particle from the same current state.
+3. Update each particle's velocity and density using the stored derivatives.
+4. Advance position using the updated velocity.
+5. Reflect particles at the canvas boundaries.
+6. Rebuild spatial membership and update profiling counters.
+7. Clear the canvas and draw the selected particle or field renderer.
+
+Velocity is advanced using the combined pressure, damping, and gravity acceleration,
+
+```js
+p.ux += (ax + Number(this.g[0])) * delT;
+p.uy += (ay + Number(this.g[1])) * delT;
+```
+
+All derivatives are evaluated before any particle state is updated, so each step uses a shared state for its interaction calculations.
+
+Position integration uses the updated velocity,
+
+$$
+\mathbf{x}_i^{n+1}
+=\mathbf{x}_i^n+\Delta t\,\mathbf{u}_i^{n+1}.
+$$
+
+The step size is independent of the animation timestamp. Consequently, simulation time advances faster when more frames are rendered per real second.
+
+## Boundaries
+
+Particle centers reflect within a margin of 10 pixels from the canvas edges. `reflectBoundary()` folds an overshooting coordinate back into the domain, including multiple crossings during one update. It reverses the corresponding velocity component while preserving its magnitude.
+
+For example, crossing the right wall reverses `ux` and preserves `uy`. This is an elastic wall response. There are no wall particles, wall friction, or explicit pressure corrections for missing neighbors near a wall.
+
+Non-finite position or velocity raises an error before reflection. These checks stop the animation callback through an exception, leaving an error in the browser console.
+
+## Experiment configuration
+
+All adjustable settings are in the exported `experiment` object at the top of `experiments.js`. Edit the values, save the file, and reload the page et voila!
+
+| Setting | Current value | Effect |
+| --- | --- | --- |
+| `N` | 6,000 | Exact number of particles to create (leaves a free surface) |
+| `columns` | 125 | Maximum particles across each row (fills domain width at $\Delta = 8$) |
+| `spacing` | 8 | Initial center-to-center distance and reference-density lattice spacing |
+| `h` | 20 | Kernel support radius and spatial cell width |
+| `mass` | 0.2 | Mass assigned to each particle |
+| `gravity` | `[0, 0.05]` | Horizontal and vertical acceleration |
+| `speedOfSound` | 20 | Pressure stiffness through its squared value |
+| `viscosity` | 0.05 | Neighbor velocity-damping strength |
+| `timeStep` | 0.1 | Simulation time advanced per animation frame |
+| `densityFloorFraction` | 0.01 | Minimum density as a fraction of reference density |
+| `boundaryMargin` | 10 | Distance between the reflecting walls and canvas edges |
+| `canvas` | `{ width: 1012, height: 588 }` | Simulation coordinate dimensions |
+| `vortex` | `{ sigma: 100, angularSpeed: 0.0 }` | Spread and strength of the initial rotation |
+| `sloshing` | `{ amplitude: 0.1, frequency: 0.1, duration: 600000 }` | Sinusoidal lateral gravity oscillation |
+| `stirring` | `{ radius: 80, strength: 0.3 }` | Drag interaction size and strength |
+| `rendering.mode` | `"field"` | Initial renderer, switchable on the page |
+| `rendering.fieldSpacing` | 2 | Approximate distance between field samples |
+| `rendering.opacityDensity` | 0.35 | Reference-density fraction producing full field opacity |
+| `rendering.densityScale` | 1.25 | Reference-density multiplier reaching the red endpoint |
+| `rendering.radius` | 10 | Particle-mode circle radius |
+| `rendering.speedScale` | 3 | Speed reaching the red endpoint |
+| `rendering.slowHue` | 210 | Blue hue at zero speed or density |
+| `rendering.saturation` | 90 | HSL saturation percentage |
+| `rendering.lightness` | 60 | HSL lightness percentage |
+| `profiling` | `{ enabled: false, reportIntervalMs: 1000 }` | Console report visibility and interval |
+
+### Bottom-aligned particle initialization
+
+A single particle-creation loop generates exactly `N` particles. Rows are derived from the requested count and column count,
+
+$$
+\text{rows}=\left\lceil\frac{N}{\text{columns}}\right\rceil.
+$$
+
+For counts smaller than `columns`, initialization uses only the required columns. Unlike full-box initialization, the fluid is aligned against the bottom boundary floor:
+
+$$
+\text{startY} = \text{canvas.height} - \text{boundaryMargin} - \text{blockHeight}.
+$$
+
+Each row remains horizontally centered between the lateral boundary margins. With the current configuration (125 columns and 48 rows at spacing 8), particles occupy centers from $x = 10$ to $1002$ and $y = 202$ to $578$. This places the fluid along the bottom boundary floor ($y = 578$) and leaves an open headspace of 192 pixels below the ceiling margin ($y = 10$), creating a natural free surface for wave propagation and sloshing experiments.
+
+Initialization rejects layouts that exceed the available area inside the boundary margins. Reducing `spacing` produces a tighter block and changes the reference density. Increasing it spreads the same particles across a larger area. `N = 0` creates an empty state.
+
+`fluids.js` receives its numeric parameters through `new Simulator(canvas, experiment)`. `initializeExperiment()` prepares the particles and reference density, then passes them to `sim.initSim(particles, restDensity)`.
+
+### Sloshing and time-varying gravity
+
+`updateGravity(time)` drives horizontal sloshing waves by modulating the horizontal gravity component sinusoidally:
+
+$$
+g_x(t) = g_{x,0} + A \sin(2\pi f t), \qquad 0 \le t < t_{\text{duration}},
+$$
+
+where $A$ is `sloshing.amplitude`, $f$ is `sloshing.frequency`, and $t_{\text{duration}}$ is `sloshing.duration` in simulation time units. After $t_{\text{duration}}$, horizontal gravity returns to its steady baseline $g_{x,0}$. Vertical gravity $g_y$ remains constant throughout.
+
+This lateral periodic body force excites standing surface waves, resonant basin modes, and back-and-forth bulk fluid sloshing against the side boundary walls.
+
+### Gaussian-envelope initial rotation
+
+The initial vortex is centered at the canvas midpoint. With displacement $(d_x,d_y)$ from that point, the initial velocity is
+
+$$
+E=\exp\left(-\frac{d_x^2+d_y^2}{2\sigma^2}\right),
+\qquad
+u_x=-\omega d_y E,
+\qquad
+u_y=\omega d_x E.
+$$
+
+Here $\sigma$ is `vortex.sigma` and $\omega$ is `vortex.angularSpeed`. The symbols $u_x$ and $u_y$ denote velocity components. Positive angular speed produces clockwise rotation in downward-positive canvas coordinates. A negative value reverses it. Setting angular speed to zero gives zero initial velocity. Larger sigma spreads rotation over a wider region.
+
+This field is applied once during initialization. Pressure, damping, gravity, stirring, and boundaries subsequently evolve the velocities.
+
+### Density floor
+
+`densityFloorFraction` sets the minimum allowed density relative to the calibrated reference density. At 0.01, the lower bound is $0.01\rho_0$. This protects divisions by density. Raising the fraction increases the lower bound. Frequent activation means the safeguard is materially influencing the density evolution.
+
 ## Rendering and color switches
 
 Two switches above the canvas change the display immediately.
@@ -143,267 +386,6 @@ Particles outside that radius receive no contribution. The effect fades linearly
 Tune `experiment.stirring.radius` and `experiment.stirring.strength` in `experiments.js`, currently 80 and 0.3. Increasing the radius affects a larger region. Increasing strength transfers more velocity for the same pointer displacement. The handler scans the particle array for each pointer-move event.
 
 This feature replaces the earlier outward click impulse. It applies user-controlled external momentum through pointer displacement, with no time normalization or swept-path interpolation. Rapid dragging can leave gaps between affected regions, and the result can vary with pointer-event frequency.
-
-## Local lattice and spatial lookup
-
-Each particle sees a fixed **3 × 3 stencil of spatial cells**, including its central cell. The stencil is centered on the cell containing that particle and follows it as it moves across cell boundaries. Particle positions remain continuous.
-
-The shared `lattice` map associates each occupied coordinate range with an array of particles. For cell width $s$, a center is assigned to
-
-$$
-c_x = \left\lfloor\frac{x}{s}\right\rfloor,
-\qquad
-c_y = \left\lfloor\frac{y}{s}\right\rfloor.
-$$
-
-`latticeKey()` joins those integer indices into a string. `localNeighbors()` queries the nine surrounding keys and yields every candidate except the particle itself. Several particles can occupy one cell.
-
-The current cell width equals the kernel support radius, $s=h=20$. Therefore every particle within distance $h$ is contained in the nine queried cells. The derivative loop rejects candidates with squared distance at least $h^2$.
-
-`updateMap()` clears the existing cell arrays and repopulates them from `particles` after every simulation step. It reuses map entries and their arrays. Empty entries remain allocated after particles leave them.
-
-A fixed nine-cell stencil bounds the number of map lookups per particle. The number of particle interactions still grows with local occupancy. Dense clustering can make a step much more expensive.
-
-## Kernel and reference density
-
-The active interaction uses a compactly supported, two-dimensional Poly6 kernel,
-
-$$
-W(r,h)=\frac{4}{\pi h^8}(h^2-r^2)^3
-$$
-
-This expression applies for $0 \le r < h$. For $r \ge h$, the kernel is zero.
-
-Its radial derivative inside support is
-
-$$
-W'(r,h)=-\frac{24}{\pi h^8}r(h^2-r^2)^2.
-$$
-
-For displacement $\mathbf{r}_{ij}=\mathbf{x}_i-\mathbf{x}_j$, the gradient with respect to particle $i$ is
-
-$$
-\nabla_i W_{ij}
-=-\frac{24}{\pi h^8}(h^2-r_{ij}^2)^2\mathbf{r}_{ij}.
-$$
-
-`calculateLocalDerivatives()` uses this final expression directly. The factor of distance cancels analytically, allowing the loop to use squared distances throughout and avoid square roots.
-
-`initializeExperiment()` estimates a reference density $\rho_0$ by summing mass-weighted kernel values over a regular lattice with configured spacing $\Delta$, currently 8,
-
-$$
-\rho_0=m\sum_{a,b\in\mathbb{Z}}
-W\!\left(\Delta\sqrt{a^2+b^2},h\right).
-$$
-
-Only offsets inside kernel support contribute. The sum includes the central contribution. Every particle starts with this same density, including particles at the edges of the initial block. Subsequent density evolution uses velocity divergence rather than repeating this mass sum.
-
-The file also contains Gaussian and double-cosine branches. The active solver uses Poly6. The Gaussian branches reference an undefined `pi` identifier and require correction before use.
-
-## Pressure acceleration
-
-Pressure is calculated from excess density,
-
-$$
-p_i=c^2\max(0,\rho_i-\rho_0),
-$$
-
-with the current speed-of-sound parameter $c=20$. Compression above reference density produces positive pressure. Below reference density the pressure has to be zero to avoid weird singularities. 
-
-The pressure contribution to acceleration is
-
-$$
-\mathbf{a}_{i,p}
-=-\sum_j m_j
-\left(\frac{p_i}{\rho_i^2}+\frac{p_j}{\rho_j^2}\right)
-\nabla_i W_{ij}.
-$$
-
-For positive pressure, the negative kernel derivative gives a separating response between particles. The negative pressure force also takes the role of particle collision solver, so pressure alone can "push" two particles apart sufficiently without having to track which one's colliding with which.
-
-Exactly coincident particles receive velocity damping but skip pressure and divergence contributions. The Poly6 pressure gradient also approaches zero as separation approaches zero, limiting its ability to separate near-overlapping particles.
-
-## Experimental viscosity
-
-The model adds local damping based on differences in velocity from every neighbor within support,
-
-$$
-\mathbf{a}_{i,v}
-=\eta\sum_{j:r_{ij}<h}
-\frac{m_j}{\rho_j}
-(\mathbf{u}_j-\mathbf{u}_i)
-\nabla^2 W(r_{ij},h),
-$$
-
-The coefficient `experiment.viscosity` is currently $\eta=0.05$. Setting it to zero disables this contribution. Equal velocities contribute zero damping. 
-
-Even though it might seem sketchy, this is mathematically a pretty good model of viscosity I think. Using the same formulation of gradients and divergences as above, we can derive the Laplacian of the velocity field in terms of the Laplacian of the Poly6 Kernel. Interesting to note, however, is that the new weight kernel changes sign inside of the smoothening radius, implying particles that are further away stop opposing motion. How well this performs is yet to be determined.
-
-## Density evolution
-
-The divergence estimate uses relative velocities,
-
-$$
-D_i=\sum_j\frac{m_j}{\rho_j}
-(\mathbf{u}_j-\mathbf{u}_i)\cdot\nabla_iW_{ij}.
-$$
-
-Uniform translation gives zero contribution. Density evolves through a discrete continuity update,
-
-$$
-\rho_i^{n+1}
-=\max\left(0.01\rho_0,
-\rho_i^n\left[1-\Delta t\,D_i\right]\right).
-$$
-
-Negative divergence increases density and positive divergence decreases it. The 1% reference-density floor prevents zero or negative denominators. Frequent activation indicates that the unconstrained update is leaving its useful operating range. A non-finite next density raises an error.
-
-## Simulation step
-
-Each animation callback advances one step with $\Delta t=0.1$ and draws the result.
-
-1. Update time-varying horizontal gravity via `updateGravity(simulationTime)` for sloshing excitation.
-2. Compute pressure acceleration, velocity damping, and divergence for every particle from the same current state.
-3. Update each particle's velocity and density using the stored derivatives.
-4. Advance position using the updated velocity.
-5. Reflect particles at the canvas boundaries.
-6. Rebuild spatial membership and update profiling counters.
-7. Clear the canvas and draw the selected particle or field renderer.
-
-Velocity is advanced using the combined pressure, damping, and gravity acceleration,
-
-```js
-p.ux += (ax + Number(this.g[0])) * delT;
-p.uy += (ay + Number(this.g[1])) * delT;
-```
-
-All derivatives are evaluated before any particle state is updated, so each step uses a shared state for its interaction calculations.
-
-Position integration uses the updated velocity,
-
-$$
-\mathbf{x}_i^{n+1}
-=\mathbf{x}_i^n+\Delta t\,\mathbf{u}_i^{n+1}.
-$$
-
-The step size is independent of the animation timestamp. Consequently, simulation time advances faster when more frames are rendered per real second.
-
-## Boundaries
-
-Particle centers reflect within a margin of 10 pixels from the canvas edges. `reflectBoundary()` folds an overshooting coordinate back into the domain, including multiple crossings during one update. It reverses the corresponding velocity component while preserving its magnitude.
-
-For example, crossing the right wall reverses `ux` and preserves `uy`. This is an elastic wall response. There are no wall particles, wall friction, or explicit pressure corrections for missing neighbors near a wall.
-
-Non-finite position or velocity raises an error before reflection. These checks stop the animation callback through an exception, leaving an error in the browser console.
-
-## Experiment configuration
-
-All adjustable settings are in the exported `experiment` object at the top of `experiments.js`. Edit the values, save the file, and reload the page. The canvas fills the available viewport beneath the title, with page scrolling disabled. Its display scales to the window while simulation coordinates use `experiment.canvas.width` and `height`.
-
-| Setting | Current value | Effect |
-| --- | --- | --- |
-| `N` | 6,000 | Exact number of particles to create (leaves a free surface) |
-| `columns` | 125 | Maximum particles across each row (fills domain width at $\Delta = 8$) |
-| `spacing` | 8 | Initial center-to-center distance and reference-density lattice spacing |
-| `h` | 20 | Kernel support radius and spatial cell width |
-| `mass` | 0.2 | Mass assigned to each particle |
-| `gravity` | `[0, 0.05]` | Horizontal and vertical acceleration |
-| `speedOfSound` | 20 | Pressure stiffness through its squared value |
-| `viscosity` | 0.05 | Neighbor velocity-damping strength |
-| `timeStep` | 0.1 | Simulation time advanced per animation frame |
-| `densityFloorFraction` | 0.01 | Minimum density as a fraction of reference density |
-| `boundaryMargin` | 10 | Distance between the reflecting walls and canvas edges |
-| `canvas` | `{ width: 1012, height: 588 }` | Simulation coordinate dimensions |
-| `vortex` | `{ sigma: 100, angularSpeed: 0.0 }` | Spread and strength of the initial rotation |
-| `sloshing` | `{ amplitude: 0.1, frequency: 0.1, duration: 600000 }` | Sinusoidal lateral gravity oscillation |
-| `stirring` | `{ radius: 80, strength: 0.3 }` | Drag interaction size and strength |
-| `rendering.mode` | `"field"` | Initial renderer, switchable on the page |
-| `rendering.fieldSpacing` | 2 | Approximate distance between field samples |
-| `rendering.opacityDensity` | 0.35 | Reference-density fraction producing full field opacity |
-| `rendering.densityScale` | 1.25 | Reference-density multiplier reaching the red endpoint |
-| `rendering.radius` | 10 | Particle-mode circle radius |
-| `rendering.speedScale` | 3 | Speed reaching the red endpoint |
-| `rendering.slowHue` | 210 | Blue hue at zero speed or density |
-| `rendering.saturation` | 90 | HSL saturation percentage |
-| `rendering.lightness` | 60 | HSL lightness percentage |
-| `profiling` | `{ enabled: false, reportIntervalMs: 1000 }` | Console report visibility and interval |
-
-### Bottom-aligned particle initialization
-
-A single particle-creation loop generates exactly `N` particles. Rows are derived from the requested count and column count,
-
-$$
-\text{rows}=\left\lceil\frac{N}{\text{columns}}\right\rceil.
-$$
-
-For counts smaller than `columns`, initialization uses only the required columns. Unlike full-box initialization, the fluid is aligned against the bottom boundary floor:
-
-$$
-\text{startY} = \text{canvas.height} - \text{boundaryMargin} - \text{blockHeight}.
-$$
-
-Each row remains horizontally centered between the lateral boundary margins. With the current configuration (125 columns and 48 rows at spacing 8), particles occupy centers from $x = 10$ to $1002$ and $y = 202$ to $578$. This places the fluid along the bottom boundary floor ($y = 578$) and leaves an open headspace of 192 pixels below the ceiling margin ($y = 10$), creating a natural free surface for wave propagation and sloshing experiments.
-
-Initialization rejects layouts that exceed the available area inside the boundary margins. Reducing `spacing` produces a tighter block and changes the reference density. Increasing it spreads the same particles across a larger area. `N = 0` creates an empty state.
-
-`fluids.js` receives its numeric parameters through `new Simulator(canvas, experiment)`. `initializeExperiment()` prepares the particles and reference density, then passes them to `sim.initSim(particles, restDensity)`.
-
-### Sloshing and time-varying gravity
-
-`updateGravity(time)` drives horizontal sloshing waves by modulating the horizontal gravity component sinusoidally:
-
-$$
-g_x(t) = g_{x,0} + A \sin(2\pi f t), \qquad 0 \le t < t_{\text{duration}},
-$$
-
-where $A$ is `sloshing.amplitude`, $f$ is `sloshing.frequency`, and $t_{\text{duration}}$ is `sloshing.duration` in simulation time units. After $t_{\text{duration}}$, horizontal gravity returns to its steady baseline $g_{x,0}$. Vertical gravity $g_y$ remains constant throughout.
-
-This lateral periodic body force excites standing surface waves, resonant basin modes, and back-and-forth bulk fluid sloshing against the side boundary walls.
-
-### Gaussian-envelope initial rotation
-
-The initial vortex is centered at the canvas midpoint. With displacement $(d_x,d_y)$ from that point, the initial velocity is
-
-$$
-E=\exp\left(-\frac{d_x^2+d_y^2}{2\sigma^2}\right),
-\qquad
-u_x=-\omega d_y E,
-\qquad
-u_y=\omega d_x E.
-$$
-
-Here $\sigma$ is `vortex.sigma` and $\omega$ is `vortex.angularSpeed`. The symbols $u_x$ and $u_y$ denote velocity components. Positive angular speed produces clockwise rotation in downward-positive canvas coordinates. A negative value reverses it. Setting angular speed to zero gives zero initial velocity. Larger sigma spreads rotation over a wider region.
-
-This field is applied once during initialization. Pressure, damping, gravity, stirring, and boundaries subsequently evolve the velocities.
-
-### Density floor
-
-`densityFloorFraction` sets the minimum allowed density relative to the calibrated reference density. At 0.01, the lower bound is $0.01\rho_0$. This protects divisions by density. Raising the fraction increases the lower bound. Frequent activation means the safeguard is materially influencing the density evolution.
-
-## Performance profiling
-
-Set `experiment.profiling.enabled = true`, reload, and open the browser developer tools Console to inspect `Fluid profile` reports. `reportIntervalMs` sets the approximate time between reports. At 1000, reports appear about once per second. Each report contains averages and maximums over its reporting interval.
-
-**Profiling is currently disabled for console reporting only.** With `enabled: false`, timers, per-neighbor counters, occupancy tracking, and metric aggregation still execute. The flag suppresses the console reports but retains instrumentation overhead. A complete instrumentation bypass would require a further code change.
-
-Neighbor counters execute once per candidate visit, potentially hundreds of thousands of times per frame. Timing, aggregation, and console output also add overhead. Use these measurements to identify bottlenecks and interpret measured timings with that cost in mind.
-
-| Metric | Interpretation |
-| --- | --- |
-| Physics | Simulation duration excluding the measured map rebuild |
-| Map rebuild | Clearing cell arrays, assigning membership, and updating occupancy metrics |
-| Drawing calls | CPU time for the selected renderer, including field accumulation and image generation in field mode |
-| Neighbor visits per step | Directed candidate visits before support filtering |
-| Maximum cell occupancy | Largest cell population after a step |
-| Occupied cells | Cells currently containing particles |
-| Retained map entries | All allocated map keys, including empty cells |
-| Frame interval | Time between animation callback timestamps |
-
-The report also estimates frames per second. Its `elapsedSeconds` value uses the browser performance clock, which measures time relative to the page's time origin. Drawing timers can omit deferred browser rendering work. Instrumentation itself adds overhead.
-
-Candidate pairs are currently evaluated in both directions. Increasing particle count or concentrating particles into fewer cells increases neighbor work. A rough cost model is $O(N+C+V)$ per step, where $C$ is the number of retained cells and $V$ is the number of directed candidate visits. A highly concentrated population can approach quadratic interaction cost.
-
-A browser Performance recording can further distinguish arithmetic, generator traversal, allocation, garbage collection, and rendering costs.
 
 ## Physical interpretation and limitations
 
