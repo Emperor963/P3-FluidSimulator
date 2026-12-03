@@ -208,7 +208,7 @@ $$
 p_i=c^2\max(0,\rho_i-\rho_0),
 $$
 
-with the current speed-of-sound parameter $c=20$. Compression above reference density produces positive pressure. Below reference density, pressure is zero.
+with the current speed-of-sound parameter $c=20$. Compression above reference density produces positive pressure. Below reference density the pressure has to be zero to avoid weird singularities. 
 
 The pressure contribution to acceleration is
 
@@ -219,7 +219,7 @@ $$
 \nabla_i W_{ij}.
 $$
 
-For positive pressure, the negative kernel derivative gives a separating response between particles. This supplies the model's interparticle repulsion. There is no separate geometric particle collision solver.
+For positive pressure, the negative kernel derivative gives a separating response between particles. The negative pressure force also takes the role of particle collision solver, so pressure alone can "push" two particles apart sufficiently without having to track which one's colliding with which.
 
 Exactly coincident particles receive velocity damping but skip pressure and divergence contributions. The Poly6 pressure gradient also approaches zero as separation approaches zero, limiting its ability to separate near-overlapping particles.
 
@@ -229,14 +229,15 @@ The model adds local damping based on differences in velocity from every neighbo
 
 $$
 \mathbf{a}_{i,v}
-=\eta\sum_j w_{ij}(\mathbf{u}_j-\mathbf{u}_i),
-\qquad
-w_{ij}=\left(1-\frac{r_{ij}^2}{h^2}\right)^2.
+=\eta\sum_{j:r_{ij}<h}
+\frac{m_j}{\rho_j}
+(\mathbf{u}_j-\mathbf{u}_i)
+\nabla^2 W(r_{ij},h),
 $$
 
-The coefficient `experiment.viscosity` is currently $\eta=0.1$. Setting it to zero disables this contribution. Equal velocities contribute zero damping. Positive weights exchange velocity between neighbors and oppose relative motion.
+The coefficient `experiment.viscosity` is currently $\eta=0.05$. Setting it to zero disables this contribution. Equal velocities contribute zero damping. 
 
-This is an experimental smoothing rule. Its strength increases with neighbor count, and its coefficient has no current calibration to physical dynamic or kinematic viscosity. It also damps rigid rotation. For equal masses, symmetric pair contributions conserve linear momentum at the acceleration level. Explicit integration and neighbor occupancy affect the resulting dynamics.
+Even though it might seem sketchy, this is mathematically a pretty good model of viscosity I think. Using the same formulation of gradients and divergences as above, we can derive the Laplacian of the velocity field in terms of the Laplacian of the Poly6 Kernel. Interesting to note, however, is that the new weight kernel changes sign inside of the smoothening radius, implying particles that are further away stop opposing motion. How well this performs is yet to be determined.
 
 ## Density evolution
 
