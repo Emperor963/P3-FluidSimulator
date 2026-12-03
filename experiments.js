@@ -3,23 +3,22 @@ import { FieldRenderer } from "./field-renderer.js";
 
 // Edit experiment settings here. Reload the page after editing this object.
 export const experiment = {
-    N: 6000,
+    N: 9000,
     columns: 125,
     spacing: 8, //dont exceed 10
     h: 20, //don't exceed 30
     mass: 0.2, 
-    gravity: [0, 0.05], //don't exceed 0.05
+    gravity: [0, 0.0], //don't exceed 0.05
     speedOfSound: 20, //don't exceed 30
     viscosity: 0.05, //don't exceed 0.5
     timeStep: 0.1,
     densityFloorFraction: 0.01, //don't exceed 0.1
     boundaryMargin: 10,
     canvas: { width: 1012, height: 588 },
-    vortex: { sigma: 100, angularSpeed: 0.0 }, //sigma don't exceed 130, angular speed lies in [-3.3/sigma, 3.3/sigma]
-    sloshing: { amplitude: 0.1, frequency: 0.1, duration: 600000}, //amplitude max (0.035 full box, 0.1 shallow), frequency don't exceed 0.5 
+    vortex: { sigma: 100, angularSpeed: 0.003 }, //sigma don't exceed 130, angular speed lies in [-3.3/sigma, 3.3/sigma]
+    sloshing: { amplitude: 0.0, frequency: 0.1, duration: 600000}, //amplitude max (0.035 full box, 0.1 shallow), frequency don't exceed 0.5 
     stirring: { radius: 80, strength: 0.3 },
     rendering: { mode: "field", fieldSpacing: 2, opacityDensity: 0.35, densityScale: 1.25, radius: 10, speedScale: 3, slowHue: 210, saturation: 90, lightness: 60 },
-    profiling: { enabled: false, reportIntervalMs: 1000 }
 };
 
 const canvas = document.getElementById("canvas");
@@ -71,8 +70,8 @@ function initializeExperiment(){
     }
 
     const particles = [];
-    //const startY = (canvas.height - blockHeight)/2;
-    const startY = canvas.height - boundaryMargin - blockHeight;
+    const startY = (canvas.height - blockHeight)/2;
+    //const startY = canvas.height - boundaryMargin - blockHeight;
     for(let index = 0; index < N; index++){
         const row = Math.floor(index / actualColumns);
         const column = index % actualColumns;
@@ -185,66 +184,13 @@ function draw(){
     });
 
 }
-// Aggregate measurements to avoid logging on every animation frame.
-const profile = {
-    reportStart: performance.now(),
-    previousTimestamp: undefined,
-    frames: 0,
-    totals: {},
-    maximums: {},
-    counts: {}
-};
-
-function recordMeasurement(name, value){
-    profile.totals[name] = (profile.totals[name] || 0) + value;
-    profile.maximums[name] = Math.max(profile.maximums[name] || 0, value);
-    profile.counts[name] = (profile.counts[name] || 0) + 1;
-}
-
 let simulationTime = 0;
 
-function loop(timestamp){
-    const start = performance.now();
+function loop(){
     updateGravity(simulationTime);
     sim.simulation(experiment.timeStep);
     simulationTime += experiment.timeStep;
-    const afterSimulation = performance.now();
     draw();
-    const afterDraw = performance.now();
-
-    recordMeasurement("Physics (ms)", afterSimulation - start - sim.metrics.mapMs);
-    recordMeasurement("Map rebuild (ms)", sim.metrics.mapMs);
-    recordMeasurement("Drawing calls (ms)", afterDraw - afterSimulation);
-    recordMeasurement("Neighbor visits per step", sim.metrics.neighborVisits);
-    recordMeasurement("Maximum cell occupancy", sim.metrics.maxCellOccupancy);
-    recordMeasurement("Occupied cells", sim.metrics.occupiedCells);
-    recordMeasurement("Retained map entries", sim.lattice.size);
-    if(profile.previousTimestamp !== undefined){
-        recordMeasurement("Frame interval (ms)", timestamp - profile.previousTimestamp);
-    }
-    profile.previousTimestamp = timestamp;
-    profile.frames++;
-
-    if(experiment.profiling.enabled && afterDraw - profile.reportStart >= experiment.profiling.reportIntervalMs){
-        const rows = {};
-        for(const name of Object.keys(profile.totals)){
-            rows[name] = {
-                average: Number((profile.totals[name] / profile.counts[name]).toFixed(3)),
-                maximum: Number(profile.maximums[name].toFixed(3))
-            };
-        }
-        console.log("Fluid profile", {
-            elapsedSeconds: Number((afterDraw / 1000).toFixed(1)),
-            framesPerSecond: Number((profile.frames * 1000 /
-                (afterDraw - profile.reportStart)).toFixed(1))
-        });
-        console.table(rows);
-        profile.reportStart = afterDraw;
-        profile.frames = 0;
-        profile.totals = {};
-        profile.maximums = {};
-        profile.counts = {};
-    }
     window.requestAnimationFrame(loop);
 }
 

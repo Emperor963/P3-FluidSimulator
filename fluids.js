@@ -146,7 +146,7 @@ export class Simulator {
                 let normalp6 = 4/(Math.PI*Math.pow(h,8));
                 let distp6 = Math.pow(h,2) - Math.pow(r,2);
 
-                return -6*normalp6*r*Math.pow(distp6,2);
+                return -24*normalp6*r*Math.pow(distp6,2);
 
             //DOUBLE COSINE KERNEL
             case 3:
@@ -190,7 +190,8 @@ export class Simulator {
             const distanceSquared = dx*dx + dy*dy;
             if(distanceSquared >= hSquared) continue;
 
-            const weight = (1 - distanceSquared / hSquared) ** 2;
+            //const weight = (24/Math.PI)*((1/hSquared)**2) * (1 - distanceSquared / hSquared) ** 2;
+            const weight = (24/(Math.PI * Math.pow(hSquared,4))) * (hSquared-distanceSquared) * (5*distanceSquared-hSquared) //nabla^2 W
             const damping = this.viscosity * weight;
             ax += damping * (neighbor.ux - particle.ux);
             ay += damping * (neighbor.uy - particle.uy);
